@@ -4,12 +4,30 @@ This optional example routes Codex lifecycle notifications to the conversation i
 VS Code or the Work desktop app. It requires Python 3 on macOS or Linux. It does
 not change the extension's existing automatic tool configuration.
 
+Banner bodies show the originating conversation's saved name first, followed by
+the execution host and workspace on the next line. Names are looked up by session
+ID for each notification, so renamed conversations are reflected without a
+restart. The hook reads the local Codex database without writing to it, preferring
+its `name` field, then the latest matching name in `session_index.jsonl`, then the
+older database `title` field. These files are client implementation details; if
+they are unavailable, the banner keeps the existing host/workspace text. Names
+are normalized to one line and limited to 160 characters. The same text is used
+for Work and VS Code notifications, including completion, approval and input
+requests. Current app/window focus does not suppress notifications.
+
 On macOS, Work notifications use the terminal-notifier bundled with the installed
 Remote Notifier extension. A detached Python worker reads its JSON response and
 opens the conversation for both a body click and Notification Center's Show
 action. The worker is needed because terminal-notifier 1.7.2's
 [`-open` handler only runs for body clicks](https://github.com/julienXX/terminal-notifier/blob/1.7.2/Terminal%20Notifier/AppDelegate.m#L417-L456).
 It does not require a Homebrew notifier or a sender override.
+
+The hook prefixes native title/message arguments with the helper's transport
+escape. terminal-notifier 1.7.2 reads these through `NSUserDefaults`, which can
+misread names beginning with `[` (for example, `[Codex] My chat`) as property-list
+syntax. The helper removes the escape before display. This preserves the title,
+Unicode and line breaks; it does not change the banner layout. macOS regression
+tests exercise the real Foundation parser without posting notifications.
 
 IDE and remote notifications use the existing authenticated Router HTTP endpoint
 and an optional destination field:

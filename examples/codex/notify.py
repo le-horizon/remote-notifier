@@ -6,11 +6,13 @@ Session metadata is a fallback; an explicit per-thread override handles a chat
 opened in a different app after creation (see notification-routing.json).
 """
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -36,9 +38,8 @@ def log(**fields):
 def metadata(payload):
     p = payload.get("transcript_path")
     if not p:
-        import sqlite3
         try:
-            with sqlite3.connect(f"file:{HOME / 'state_5.sqlite'}?mode=ro", uri=True) as db:
+            with closing(sqlite3.connect((HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=0.1)) as db:
                 row = db.execute("SELECT rollout_path FROM threads WHERE id=?", (payload["session_id"],)).fetchone()
                 p = row[0] if row else None
         except (OSError, sqlite3.Error):
@@ -50,6 +51,60 @@ def metadata(payload):
         except (OSError, ValueError):
             pass
     return {}
+
+
+def clean_title(value):
+    if not isinstance(value, str):
+        return None
+    # Titles are display text, never commands. Keep them on one bounded line.
+    title = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value).split())
+    if not title:
+        return None
+    return title if len(title) <= 160 else title[:159] + "…"
+
+
+def conversation_title(thread):
+    """Look up this session's saved name, independent of the foreground client."""
+    legacy_title = None
+    try:
+        # Read-only and short-lived: notification delivery must not wait on a
+        # busy database, create one, or alter the running client's state.
+        with closing(sqlite3.connect((HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=0.1)) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
+            if "name" in columns:
+                row = db.execute("SELECT name FROM threads WHERE id=?", (thread,)).fetchone()
+                name = clean_title(row[0]) if row else None
+                if name:
+                    return name
+            if "title" in columns:
+                row = db.execute("SELECT title FROM threads WHERE id=?", (thread,)).fetchone()
+                legacy_title = clean_title(row[0]) if row else None
+    except (OSError, sqlite3.Error):
+        pass
+
+    # Older clients keep renamed/generated names in this append-only index.
+    # Its latest matching entry wins; another conversation's title never does.
+    indexed_title = None
+    try:
+        with (HOME / "session_index.jsonl").open(encoding="utf-8") as index:
+            for line in index:
+                if thread not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and entry.get("id") == thread:
+                    indexed_title = clean_title(entry.get("thread_name"))
+    except (OSError, UnicodeError):
+        pass
+    return indexed_title or legacy_title
+
+
+def notification_message(thread, cwd):
+    context = f"{socket.gethostname().split('.')[0]}: {Path(cwd).name}"
+    title = conversation_title(thread)
+    return f"{title}\n{context}" if title else context
 
 
 def destination(payload, meta, env):
@@ -132,8 +187,16 @@ def bundled_notifier():
     return str(max(candidates, key=lambda x: x[0])[1])
 
 
+def notifier_text(value):
+    # terminal-notifier 1.7.2 reads argv through NSUserDefaults, which can parse
+    # leading [, (, { or quotes as property-list syntax instead of text. Its
+    # SubscriptAndUnescape category deliberately removes one leading backslash.
+    # Prefix every text value so even an original leading backslash is preserved.
+    return "\\" + value
+
+
 def native_work_notification(target, title, message):
-    return [bundled_notifier(), "-title", title, "-message", message,
+    return [bundled_notifier(), "-title", notifier_text(title), "-message", notifier_text(message),
             "-group", "codex-hook-" + str(uuid.uuid4()), "-timeout", "0", "-json", "true",
             "-sound", "Glass" if title == TITLES["Stop"] else "Ping"]
 
@@ -193,7 +256,7 @@ def dispatch(payload, dry_run=False):
         return
     target = destination(payload, meta, os.environ)
     cwd = payload.get("cwd") or meta.get("cwd") or os.getcwd()
-    message = f"{socket.gethostname().split('.')[0]}: {Path(cwd).name}"
+    message = notification_message(thread, cwd)
     if sys.platform == "darwin" and target["app"] == "work":
         argv = native_work_notification(target, TITLES[event], message)
         if dry_run:
