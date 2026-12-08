@@ -70,6 +70,20 @@
     "configuration": {
       "title": "Remote Notifier (Router)",
       "properties": {
+        "remoteNotifier.maxPendingNotifications": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 1000,
+          "description": "Maximum pending notifications retained per execution host/client/workspace outbox. New requests fail when full."
+        },
+        "remoteNotifier.notificationRetentionHours": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 168,
+          "default": 24,
+          "description": "Maximum age of pending notifications before expiry, in hours."
+        },
         "remoteNotifier.enabled": {
           "type": "boolean",
           "default": true,

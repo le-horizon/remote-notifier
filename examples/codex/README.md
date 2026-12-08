@@ -152,6 +152,14 @@ removed from Notification Center. Opening consumes the notification. The script
 logs destination IDs, click types, and errors under `hooks/notification-routing.log`,
 but does not log message text or notification credentials.
 
+For VS Code, upgraded Routers persist accepted requests during disconnection and
+recover their shared outbox after a reload. The hook includes a stable retry key
+and can retry a dead inherited endpoint using another upgraded Router with the
+exact same client/workspace route. It does not guess from a matching folder alone.
+Pre-upgrade Router/session records do not contain this identity and cannot recover
+already dropped requests; upgrade and reload that window first. This queue covers
+the VS Code transport, not the Work app's direct bundled-notifier path.
+
 Run the example's tests without sending real notifications:
 
 ```sh

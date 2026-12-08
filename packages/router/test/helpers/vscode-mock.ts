@@ -68,6 +68,7 @@ export function clearMockConfig(): void {
 }
 
 export const env = {
+  machineId: 'test-machine',
   uriScheme: 'vscode',
   openExternal: vi.fn().mockResolvedValue(true),
   clipboard: {

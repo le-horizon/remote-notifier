@@ -128,6 +128,59 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result['argv'][0], '/extension/notifier')
 
 
+class ReconnectTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.registry = self.root / '.remote-notifier/sessions'
+        self.registry.mkdir(parents=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.home = patch.object(Path, 'home', return_value=self.root)
+        self.home.start()
+        self.addCleanup(self.home.stop)
+        self.original = {'port': 1234, 'token': 'old', 'routeId': 'a' * 64, 'deliveryProtocol': 1}
+
+    def record(self, pid, **fields):
+        info = {**self.original, 'pid': pid, **fields}
+        (self.registry / f'{pid}.json').write_text(json.dumps(info))
+        return info
+
+    def test_inherited_endpoint_recovers_original_route_identity(self):
+        original = self.record(42)
+        found = notify.session_endpoint({'app': 'vscode'}, '/test',
+            {'REMOTE_NOTIFIER_PORT': '1234', 'REMOTE_NOTIFIER_TOKEN': 'old'}, [])
+        self.assertEqual(found, original)
+
+    def test_replacements_require_identical_client_workspace_route_and_protocol(self):
+        correct = self.record(43, port=2345, token='new')
+        self.record(44, port=3456, routeId='b' * 64)
+        self.record(45, port=4567, deliveryProtocol=0)
+        self.assertEqual(notify.replacement_endpoints(self.original), [correct])
+        self.assertEqual(notify.replacement_endpoints({'port': 1234, 'workspaceFolder': '/test'}), [])
+
+    def test_inherited_route_survives_removal_of_old_session_record(self):
+        self.record(43, port=2345, token='new')
+        original = notify.session_endpoint({'app': 'vscode'}, '/test',
+            {'REMOTE_NOTIFIER_PORT': '1234', 'REMOTE_NOTIFIER_TOKEN': 'old', 'REMOTE_NOTIFIER_ROUTE_ID': 'a' * 64}, [])
+        self.assertEqual(len(notify.replacement_endpoints(original)), 1)
+
+    def test_timeout_retry_uses_same_id_and_acceptance_stops_retrying(self):
+        self.record(43, port=2345, token='new')
+        response = MagicMock()
+        response.read.return_value = b'{"ok":true,"delivery":"queued"}'
+        success = MagicMock()
+        success.__enter__.return_value = response
+        opener = MagicMock()
+        opener.open.side_effect = [TimeoutError('ack lost'), success]
+        with patch.object(notify.urllib.request, 'build_opener', return_value=opener):
+            notify.send_to_router(self.original, {'message': 'same event'})
+        requests = [call.args[0] for call in opener.open.call_args_list]
+        bodies = [json.loads(request.data) for request in requests]
+        self.assertEqual(bodies[0], bodies[1])
+        self.assertRegex(bodies[0]['idempotency_key'], '^notif_[0-9a-f]{16}$')
+        self.assertEqual([request.full_url for request in requests], ['http://127.0.0.1:1234/notify', 'http://127.0.0.1:2345/notify'])
+
+
 class TitleTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

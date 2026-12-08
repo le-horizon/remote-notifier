@@ -9,6 +9,7 @@ export class Router {
     private readonly handler: NotificationHandler,
     private readonly token: string,
     private readonly maxBodySize: number,
+    private readonly deliveryHealth?: () => object,
   ) {}
 
   async dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -16,6 +17,13 @@ export class Router {
 
     if (method === 'GET' && url === '/health') {
       return this.sendJson(res, 200, { ok: true, version: routerPackageJson.version });
+    }
+
+    if (method === 'GET' && url === '/delivery' && this.deliveryHealth) {
+      const bearer = extractBearerToken(req.headers.authorization);
+      if (!bearer || !validateToken(bearer, this.token))
+        return this.sendJson(res, 401, { ok: false, error: 'unauthorized' });
+      return this.sendJson(res, 200, { ok: true, ...this.deliveryHealth() });
     }
 
     if (url === '/notify') {

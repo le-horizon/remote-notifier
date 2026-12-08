@@ -18,10 +18,11 @@ export class NotificationServer implements vscode.Disposable {
   constructor(
     private readonly handler: NotificationHandler,
     private readonly config: Configuration,
+    private readonly deliveryHealth?: () => object,
   ) {}
 
   async start(token: string): Promise<void> {
-    this.router = new Router(this.handler, token, this.config.maxBodySize);
+    this.router = new Router(this.handler, token, this.config.maxBodySize, this.deliveryHealth);
     this.server = http.createServer(this.handleRequest.bind(this));
 
     const configuredPort = this.config.port;
@@ -54,7 +55,7 @@ export class NotificationServer implements vscode.Disposable {
   }
 
   updateToken(token: string): void {
-    this.router = new Router(this.handler, token, this.config.maxBodySize);
+    this.router = new Router(this.handler, token, this.config.maxBodySize, this.deliveryHealth);
   }
 
   dispose(): void {

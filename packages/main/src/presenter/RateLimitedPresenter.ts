@@ -18,16 +18,29 @@ export class RateLimitedPresenter implements NotificationPresenter {
   ) {}
 
   async present(payload: NotificationPayload): Promise<string | undefined> {
+    if (!this.reserveSlot()) {
+      this.onSuppressed();
+      return undefined;
+    }
+    return this.inner.present(payload);
+  }
+
+  async tryPresent(payload: NotificationPayload): Promise<boolean> {
+    if (!this.reserveSlot()) return false;
+    await this.inner.present(payload);
+    return true;
+  }
+
+  private reserveSlot(): boolean {
     const now = Date.now();
     this.timestamps = this.timestamps.filter((t) => now - t < this.windowMs);
 
     if (this.timestamps.length >= this.maxNotifications) {
-      this.onSuppressed();
-      return undefined;
+      return false;
     }
 
     this.timestamps.push(now);
-    return this.inner.present(payload);
+    return true;
   }
 
   private onSuppressed(): void {

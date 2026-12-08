@@ -157,7 +157,20 @@ def session_endpoint(target, cwd, env, pids):
     root = Path.home() / ".remote-notifier"
     # Environment scoped to a VS Code terminal is authoritative.
     if env.get("REMOTE_NOTIFIER_PORT") and env.get("REMOTE_NOTIFIER_TOKEN"):
-        return {"port": int(env["REMOTE_NOTIFIER_PORT"]), "token": env["REMOTE_NOTIFIER_TOKEN"]}
+        endpoint = {"port": int(env["REMOTE_NOTIFIER_PORT"]), "token": env["REMOTE_NOTIFIER_TOKEN"]}
+        route = env.get("REMOTE_NOTIFIER_ROUTE_ID", "")
+        if re.fullmatch(r"[0-9a-f]{64}", route):
+            endpoint.update(routeId=route, deliveryProtocol=1)
+        # Keep the original window identity even when a long-running backend's
+        # inherited endpoint dies. Never guess from the latest global session.
+        for file in (root / "sessions").glob("*.json"):
+            try:
+                info = json.loads(file.read_text())
+                if info.get("port") == endpoint["port"] and info.get("token") == endpoint["token"]:
+                    return info
+            except (OSError, ValueError, AttributeError):
+                pass
+        return endpoint
     for pid in pids:
         try:
             info = json.loads((root / "sessions" / f"{pid}.json").read_text())
@@ -170,6 +183,50 @@ def session_endpoint(target, cwd, env, pids):
     if target["app"] == "work":
         return json.loads((root / "session.json").read_text())
     raise ValueError("No Router for this extension host; reload its VS Code window")
+
+
+def replacement_endpoints(original):
+    """Only upgraded Routers with the exact same client/workspace identity.
+
+    Older session files lack that identity. They cannot safely be reassigned to
+    a different window; reload/upgrade before relying on reconnect recovery.
+    """
+    route = original.get("routeId")
+    if original.get("deliveryProtocol") != 1 or not isinstance(route, str) or not re.fullmatch(r"[0-9a-f]{64}", route):
+        return []
+    candidates = []
+    for file in (Path.home() / ".remote-notifier/sessions").glob("*.json"):
+        try:
+            info = json.loads(file.read_text())
+            if info.get("deliveryProtocol") == 1 and info.get("routeId") == route and info.get("port") != original["port"]:
+                candidates.append(info)
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+    return sorted(candidates, key=lambda info: str(info.get("createdAt", "")), reverse=True)[:3]
+
+
+def send_to_router(info, body):
+    # An ambiguous timeout may mean the first Router already committed to disk.
+    # Reuse one id across retries so another Router cannot show it a second time.
+    body = {**body, "idempotency_key": "notif_" + uuid.uuid4().hex[:16]}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    error = None
+    for endpoint in [info, *replacement_endpoints(info)]:
+        port = endpoint.get("port")
+        if not isinstance(port, int) or not 1 <= port <= 65535 or not isinstance(endpoint.get("token"), str):
+            continue
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/notify", data=json.dumps(body).encode(),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {endpoint['token']}"})
+        try:
+            # Loopback IPC must never go through an HTTP proxy. Four attempts
+            # fit inside the hook's five-second budget, including discovery.
+            with opener.open(request, timeout=0.8) as response:
+                if not json.load(response).get("ok"):
+                    raise ValueError("Router rejected the notification")
+            return
+        except (OSError, ValueError) as exc:
+            error = exc
+    raise ValueError("No reachable Router for the originating window") from error
 
 
 def bundled_notifier():
@@ -277,12 +334,7 @@ def dispatch(payload, dry_run=False):
         if dry_run:
             return {"transport": "remote-notifier", "target": target, "port": port}
         body = {"message": message, "title": TITLES[event], "display_hint": "system", "codex": target}
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/notify", data=json.dumps(body).encode(),
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {info['token']}"})
-        # Local IPC must never go through an HTTP proxy.
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as response:
-            if not json.load(response).get("ok"):
-                raise ValueError("Router rejected the notification")
+        send_to_router(info, body)
     log(event=event, target=target, result="sent")
 
 

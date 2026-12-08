@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 
 import {
   ENV_PORT,
+  ENV_ROUTE_ID,
   ENV_TOKEN,
   ENV_URL,
   SESSION_DIR,
@@ -16,6 +17,8 @@ import {
 
 export interface SessionManagerOptions {
   sessionFilePath?: string;
+  deliveryProtocol?: number;
+  routeId?: string;
 }
 
 export class SessionManager implements vscode.Disposable {
@@ -30,7 +33,7 @@ export class SessionManager implements vscode.Disposable {
 
   constructor(
     private readonly context: vscode.ExtensionContext,
-    options?: SessionManagerOptions,
+    private readonly options?: SessionManagerOptions,
   ) {
     this._token = this.generateToken();
     this.sessionFilePath =
@@ -80,6 +83,9 @@ export class SessionManager implements vscode.Disposable {
       pid: process.pid,
       workspaceFolder,
       createdAt: new Date().toISOString(),
+      ...(this.options?.routeId
+        ? { routeId: this.options.routeId, deliveryProtocol: this.options.deliveryProtocol }
+        : {}),
     };
 
     await fs.writeFile(this.sessionFilePath, JSON.stringify(info, null, 2), {
@@ -128,5 +134,6 @@ export class SessionManager implements vscode.Disposable {
     this.envCollection.replace(ENV_PORT, String(port));
     this.envCollection.replace(ENV_TOKEN, this._token);
     this.envCollection.replace(ENV_URL, `http://127.0.0.1:${port}/notify`);
+    if (this.options?.routeId) this.envCollection.replace(ENV_ROUTE_ID, this.options.routeId);
   }
 }

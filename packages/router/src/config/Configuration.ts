@@ -26,4 +26,14 @@ export class Configuration {
   get showTimestamp(): boolean {
     return this.config.get('showTimestamp', false);
   }
+
+  get maxPendingNotifications(): number {
+    const value = this.config.get<number>('maxPendingNotifications', 1000);
+    return Number.isFinite(value) ? Math.min(10000, Math.max(1, Math.floor(value))) : 1000;
+  }
+
+  get notificationRetentionHours(): number {
+    const value = this.config.get<number>('notificationRetentionHours', 24);
+    return Number.isFinite(value) ? Math.min(168, Math.max(0.1, value)) : 24;
+  }
 }

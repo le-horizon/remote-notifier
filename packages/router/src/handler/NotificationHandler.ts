@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 
 import {
+  NOTIFICATION_ID,
   NotificationPayload,
   NotificationPresenter,
   NotificationResponse,
@@ -29,9 +30,12 @@ export class NotificationHandler {
     const formatted = this.format(payload as NotificationPayload);
 
     try {
-      await this.presenter.present(formatted);
-      const id = `notif_${randomBytes(8).toString('hex')}`;
-      return { ok: true, id };
+      const presentedId = await this.presenter.present(formatted);
+      const id = presentedId ?? `notif_${randomBytes(8).toString('hex')}`;
+      const reliable =
+        (this.presenter as NotificationPresenter & { deliveryState?: string }).deliveryState ===
+        'queued';
+      return { ok: true, id, ...(reliable ? { delivery: 'queued' as const } : {}) };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'unknown error';
       return { ok: false, error: 'presenter_error', details: message };
@@ -44,6 +48,12 @@ export class NotificationHandler {
     }
 
     const obj = payload as Record<string, unknown>;
+    if (
+      obj.idempotency_key !== undefined &&
+      (typeof obj.idempotency_key !== 'string' || !NOTIFICATION_ID.test(obj.idempotency_key))
+    ) {
+      return 'idempotency_key must be notif_ followed by 16 lowercase hex digits';
+    }
 
     if (typeof obj.message !== 'string' || obj.message.length === 0) {
       return 'message is required and must be a non-empty string';

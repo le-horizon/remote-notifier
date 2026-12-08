@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import * as os from 'os';
+import * as path from 'path';
 import {
   COMMAND_SHOW_SESSION_INFO,
   COMMAND_ENSURE_ROUTER_STARTED,
@@ -6,12 +8,16 @@ import {
   COMMAND_COPY_NOTIFY_COMMAND,
   COMMAND_INSTALL_SCRIPT,
   COMMAND_AUTO_CONFIGURE,
-  VscodePresenter,
+  deliveryRouteId,
+  deliveryWorkspaceIdentity,
+  DELIVERY_PROTOCOL,
+  SESSION_DIR,
 } from 'remote-notifier-shared';
 import { createAutoConfigRegistry } from './autoconfig/Registry';
 import { CodeNotifyScriptInstaller } from './installer/CodeNotifyScriptInstaller';
 import { Configuration } from './config/Configuration';
-import { CommandPresenter } from './presenter/CommandPresenter';
+import { Outbox } from './delivery/Outbox';
+import { ReliableDelivery } from './delivery/ReliableDelivery';
 import { NotificationHandler } from './handler/NotificationHandler';
 import { NotificationServer } from './server/NotificationServer';
 import { SessionManager } from './session/SessionManager';
@@ -30,16 +36,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return;
   }
 
-  const vscodePresenter = new VscodePresenter();
-  const presenter = new CommandPresenter(vscodePresenter, log);
+  const routeId = deliveryRouteId(
+    vscode.env.machineId,
+    deliveryWorkspaceIdentity(
+      vscode.workspace.workspaceFile?.path,
+      (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.path),
+    ),
+  );
+  const outbox = new Outbox(
+    path.join(os.homedir(), SESSION_DIR, 'outbox', routeId),
+    Date.now,
+    config.maxPendingNotifications,
+    config.notificationRetentionHours * 60 * 60 * 1000,
+  );
+  await outbox.initialize();
+  const presenter = new ReliableDelivery(
+    outbox,
+    routeId,
+    (command, argument) => vscode.commands.executeCommand(command, argument),
+    log,
+  );
   const handler = new NotificationHandler(presenter, config);
-  const sessionManager = new SessionManager(context);
-  const server = new NotificationServer(handler, config);
+  const sessionManager = new SessionManager(context, {
+    routeId,
+    deliveryProtocol: DELIVERY_PROTOCOL,
+  });
+  const server = new NotificationServer(handler, config, () => presenter.health());
 
   await server.start(sessionManager.token);
   log.appendLine(`[Router] HTTP server listening on port ${server.port}`);
 
   await sessionManager.initialize(server.port);
+  await presenter.start();
   log.appendLine(`[Router] Session file written, env vars set`);
 
   const statusBar = new StatusBar(server.port);
@@ -67,6 +95,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     log,
     server,
+    presenter,
     {
       dispose: () => {
         sessionManager.dispose().catch(() => {});

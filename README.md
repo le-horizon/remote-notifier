@@ -48,6 +48,8 @@ progress of your work regardless of where the work is done.
 - Exposes a simple local HTTP endpoint and installs a `code-notify` convenience
   script to simplify using it
 - Allows scripts, tools, or terminal commands to trigger notifications
+- Saves accepted notifications on the workspace host until the local presenter acknowledges them,
+  including while the desktop is disconnected
 
 Neither of them require any external dependencies, 3rd party binaries or manual
 configuration to work!
@@ -268,17 +270,216 @@ dismissing one consumes that notification. Dismissing it does not change focus.
 The helper stays running while its notification is present and exits when it is
 opened, dismissed, or removed from Notification Center.
 
+### Offline delivery and reconnect recovery
+
+The Router persists accepted requests in a private outbox on the execution host
+(`~/.remote-notifier/outbox/`). A successful `/notify` response includes the stable
+notification `id` and `delivery: "queued"`; it means saved for delivery, not proof
+that the operating system displayed a banner. The Router removes an item only
+after the local presenter acknowledges it. Reconnection and window reloads replay
+pending items gradually, preserving their text and click destination. Rate-limited
+items remain queued. The default retention is 24 hours with a 1,000-item limit.
+
+| Situation                                                             | Result                                                                                                                                                                 |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local presenter is connected                                          | Save the request, present it, persist the receipt, then remove the pending item.                                                                                       |
+| Desktop is disconnected or delivery is paused                         | Accept requests while the Router is running; keep them on the execution host.                                                                                          |
+| Window reloads or Router restarts                                     | Read the same on-disk outbox and retry eligible pending items after reconnecting.                                                                                      |
+| An upgraded old Router remains alive but loses its desktop connection | A connected Router for the same client/workspace can recover its entries after the old receiver heartbeat expires. The old process can continue accepting new entries. |
+| A request or acknowledgement is retried                               | Reuse its ID; receipts suppress ordinary duplicate presentation, including across UI reloads.                                                                          |
+| Pending retention expires                                             | Remove the expired item without presenting it.                                                                                                                         |
+| Outbox is full or a record cannot be saved                            | Return an error instead of claiming queue acceptance.                                                                                                                  |
+
+Replay normally attempts one item about every three seconds, oldest eligible item
+first. It still respects the local presenter's rate limit of five notifications
+per 15 seconds. A request can trigger an earlier attempt, so these are scheduling
+intervals rather than an arrival-time guarantee. Queue settings apply when the
+Router activates; reload the affected window after changing them. Concurrent
+Router producers can briefly exceed the configured capacity because each checks
+the shared pending count before its own atomic write.
+
+An old Router that remains running can continue accepting notifications into the
+same outbox. A new Router can recover them after the old receiver's heartbeat
+expires (about 12 seconds). This does not kill extension hosts or Codex backends.
+Outboxes are separated by desktop client and complete workspace identity. If
+multiple live windows share the same identity, recovery waits until the destination
+is unambiguous rather than choosing another window. Normal delivery stays with the
+originating Router. Authenticated `GET /delivery` reports presenter connectivity
+and pending count; `/health` continues to report only the HTTP server's health.
+The status bar's active HTTP address likewise indicates that the Router is
+listening, not that its local presenter is connected. `/delivery` is refreshed by
+the delivery loop, so its pending count can lag a request by one poll.
+
+Both extensions must support this delivery protocol. A Router from before this
+upgrade cannot persist notifications or recover ones it already dropped. At least
+one Router must be running to accept new HTTP requests. Delivery is at least once:
+receipts prevent ordinary retry duplicates, but a crash between presentation and
+persisting its receipt can produce a duplicate. Notification permissions and OS
+presentation remain outside the acknowledgement guarantee. The transport is
+independent of Codex/Claude and the desktop OS; native presentation and click
+support retain the platform behavior described above.
+
+Use **Remote Notifier: Pause notification delivery** to retain new notifications
+without presenting them, and **Resume notification delivery** to drain the queue.
+The pause applies to the current window/workspace and survives a reload.
+
+Clients may supply `idempotency_key: "notif_0123456789abcdef"` (16 lowercase hex
+digits) to deduplicate retries within the retention period. The Codex hook example
+reuses one key if a dead endpoint must be retried against an upgraded Router for
+the exact same client/workspace route. It never guesses from another window's
+global session file. Legacy session files lack this identity and require an
+upgrade/reload before endpoint recovery can be relied upon.
+
+The `code-notify` CLI keeps its existing endpoint-selection behavior: terminals
+with inherited credentials use that endpoint, otherwise it reads the shared
+session file. It does not automatically retry a dead endpoint or add an
+idempotency key. Open a fresh integrated terminal after reloading a window. With
+multiple windows, send from the originating window's terminal; the shared session
+file alone cannot identify which window you intended. The optional Codex hook's
+same-route endpoint recovery is separate from this CLI behavior.
+
+#### Test queue persistence and reconnect in VS Code
+
+Use an idle test workspace. This procedure works without Codex or Claude and
+does not require killing any processes or disconnecting your computer's network.
+
+1. Install **both extensions from a build containing this delivery protocol**:
+   Main on the desktop and Router on the workspace host (for SSH, install Router
+   on the SSH host). Reload only the test window to activate them. An older Main
+   with a new Router cannot acknowledge queued notifications; an older Router
+   cannot queue them. Updating only one side is not a complete upgrade.
+2. Open a **new integrated terminal in that window**. If `code-notify` is missing,
+   run **Remote Notifier: Install code-notify command in current workspace**, then
+   open another terminal. On a Windows workspace host use `code-notify.cmd`.
+3. Run a baseline notification:
+
+   ```sh
+   code-notify -d system "Recovery baseline" "Online before the test"
+   ```
+
+   Confirm it appears. If it does not, check OS permissions and
+   `remoteNotifier.systemNotifications` first (`never` overrides the system hint).
+   **Remote Notifier: Test system notifications** is also useful for this baseline,
+   but it bypasses the Router/outbox and must not be used to enqueue test items.
+
+4. Open the Command Palette with <kbd>F1</kbd> and run
+   **Remote Notifier: Pause notification delivery**. The confirmation says that
+   new notifications remain queued on the execution host.
+5. Send two distinct notifications from that terminal:
+
+   ```sh
+   code-notify -d system "Recovery A" "Queued before reload"
+   code-notify -d system "Recovery B" "Must survive the window reload"
+   ```
+
+   Both commands should succeed, but neither alert should appear while paused.
+   In **View → Output**, select the workspace/Router **Remote Notifier** channel.
+   It should log `[Delivery] Persisted notif_...` for each request and no
+   corresponding acknowledgement yet. Pending JSON records reside under
+   `~/.remote-notifier/outbox/<routeId>/pending/` (or temporarily `claims/`).
+
+6. In **that test window**, run **Developer: Reload Window**. Reopen the same
+   workspace and wait for Router activation. Pause is persisted for the
+   workspace: A and B should still be waiting, even though the extension hosts
+   have restarted. Reloading unrelated VS Code windows is unnecessary.
+7. Run **Remote Notifier: Resume notification delivery** in the test window.
+   Expect A and B to arrive gradually, normally within several seconds. Recovery
+   from another Router's stale heartbeat may take about 12 seconds plus polling
+   time. Allow about 20 seconds for this small test queue, longer for a backlog.
+8. Check the Router output for `[Delivery] Acknowledged notif_...` for both IDs.
+   The pending records should disappear and corresponding receipt records should
+   exist under `receipts/`. On macOS, switch to another VS Code window and click
+   either alert's body or Notification Center **Show** button: it should focus
+   the test SSH window. Plain CLI alerts select the window; opening a particular
+   Codex conversation additionally requires the optional `codex` metadata.
+9. Open a **fresh integrated terminal** after the reload and send:
+
+   ```sh
+   code-notify -d system "Recovery C" "New notification after reconnect"
+   ```
+
+   It should appear normally. Finish with delivery resumed. A later reload should
+   not re-present A/B once their receipts have been recorded.
+
+This exercises disconnected-presenter buffering, persistence across a real window
+reload, replay, receipts, and continued delivery. Pause deliberately simulates an
+unavailable presenter while keeping the HTTP producer available. A real SSH/network
+disconnect has the same acceptance boundary: only requests that reach a running
+Router and receive queue acceptance can be recovered.
+
+#### Check delivery state and retries
+
+From a fresh Bash terminal in the originating window (with its environment
+variables set), inspect presenter connectivity without printing the bearer token:
+
+```sh
+curl --silent --show-error --noproxy '*' \
+  "http://127.0.0.1:${REMOTE_NOTIFIER_PORT}/delivery" \
+  -H "Authorization: Bearer ${REMOTE_NOTIFIER_TOKEN}"
+```
+
+Expect `presenterConnected: false` while paused, then `true` after resuming, and
+eventually `pending: 0` once this route's eligible queue drains. `routeId` scopes
+the outbox and `receiverSessionId` changes when the UI extension host restarts.
+The session file and environment credentials are private; do not include them in
+issue reports. The endpoint needs bearer authentication; `/health` does not.
+
+For an HTTP retry test, choose a fresh `notif_` key with 16 lowercase hex digits
+and POST the same request twice using that key as `idempotency_key`. Both successful
+responses return the same ID, and the local presenter should run only once. Reusing
+the key for a different message still refers to the first accepted notification;
+use a new key for each new event. Use the current window's credentials on both
+attempts, or the optional Codex hook's same-route endpoint recovery.
+
+#### Test stale Routers and multiple windows
+
+Keep another workspace/window open during the steps above and verify it receives
+none of the paused test alerts. Outboxes use the desktop machine identity plus
+the saved workspace-file path, or the sorted folder list when there is no workspace
+file. Different execution hosts store their outboxes separately. Reopen the same
+workspace definition to recover its queue; a different workspace file/client
+identity is a different route. If two live windows have the same route, each can
+deliver its own producer's notifications, but orphan recovery waits until only
+one receiver session remains eligible.
+
+Stale processes do not need to be terminated. When an upgraded old Router survives
+a disconnect, requests still reaching its old HTTP endpoint are saved in the
+shared route outbox and a newly connected Router can drain them. If that old HTTP
+server exited, clients must reconnect to a live endpoint; an exited server cannot
+accept a request. Do not intentionally leave unrelated extension hosts running
+to manufacture this condition. The deterministic regression test uses two real
+on-disk outbox instances, keeps the old producer alive, expires its receiver
+heartbeat, and proves the new receiver drains both existing and later entries:
+
+```sh
+npx vitest run packages/router/test/integration/reliable-delivery.test.ts
+```
+
+That suite also covers an abandoned claim, lost acknowledgements, receiver reload,
+concurrent producers/duplicates, expired leases, rate-limit retries, ambiguous live
+windows, full/expired/corrupt queues, oversized records, and an RPC that never
+responds. It does not post OS notifications. Native banners and click routing need
+the manual check above on each desktop platform being supported.
+
+If alerts remain queued after resuming, check both extensions' Output channels,
+confirm both sides were upgraded, inspect `/delivery` instead of just `/health`,
+and close duplicate test windows with the same route if recovery is ambiguous.
+If a request fails before queue acceptance, fix its endpoint/authentication or full
+outbox first; there is no saved notification to replay yet.
+
 ## Configuration
 
 ### Router Settings (workspace host)
 
-| Setting                            | Default       | Description                                 |
-| ---------------------------------- | ------------- | ------------------------------------------- |
-| `remoteNotifier.enabled`           | `true`        | Enable/disable the notification server      |
-| `remoteNotifier.port`              | `0`           | Fixed port for the server (0 = auto-assign) |
-| `remoteNotifier.maxBodySize`       | `65536`       | Maximum request body size in bytes          |
-| `remoteNotifier.notificationLevel` | `information` | Default level when not specified in request |
-| `remoteNotifier.showTimestamp`     | `false`       | Prepend timestamp to notification messages  |
+| Setting                                     | Default       | Description                                 |
+| ------------------------------------------- | ------------- | ------------------------------------------- |
+| `remoteNotifier.enabled`                    | `true`        | Enable/disable the notification server      |
+| `remoteNotifier.port`                       | `0`           | Fixed port for the server (0 = auto-assign) |
+| `remoteNotifier.maxBodySize`                | `65536`       | Maximum request body size in bytes          |
+| `remoteNotifier.notificationLevel`          | `information` | Default level when not specified in request |
+| `remoteNotifier.showTimestamp`              | `false`       | Prepend timestamp to notification messages  |
+| `remoteNotifier.maxPendingNotifications`    | `1000`        | Pending outbox capacity (1–10,000)          |
+| `remoteNotifier.notificationRetentionHours` | `24`          | Pending retention (0.1–168 hours)           |
 
 ### Presenter Settings (local machine)
 
@@ -298,6 +499,8 @@ opened, dismissed, or removed from Notification Center.
 | ------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------ |
 | Remote Notifier: Test VS Code notifications                               | Main      | Triggers a in-app test notification (toast)                        |
 | Remote Notifier: Test system notifications                                | Main      | Triggers a system-level test notification                          |
+| Remote Notifier: Pause notification delivery                              | Main      | Keeps new Router notifications queued for this workspace           |
+| Remote Notifier: Resume notification delivery                             | Main      | Resumes gradual replay of the workspace's pending queue            |
 | Remote Notifier: Reset auto-install router extension ignored workspaces   | Main      | Resets all saved 'Do not ask me again' router installation answers |
 | Remote Notifier: Auto-configure notifications in current workspace for... | Router    | Set up notification hooks for supported tools (e.g. Claude Code)   |
 | Remote Notifier: Install code-notify command in current workspace         | Router    | Install the `code-notify` CLI to your PATH                         |

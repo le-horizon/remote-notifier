@@ -43,6 +43,22 @@
   "contributes": {
     "commands": [
       {
+        "command": "remoteNotifier.deliveryHandshake",
+        "title": "Remote Notifier: Delivery handshake (internal command)"
+      },
+      {
+        "command": "remoteNotifier.deliverNotification",
+        "title": "Remote Notifier: Deliver queued notification (internal command)"
+      },
+      {
+        "command": "remoteNotifier.pauseDelivery",
+        "title": "Remote Notifier: Pause notification delivery"
+      },
+      {
+        "command": "remoteNotifier.resumeDelivery",
+        "title": "Remote Notifier: Resume notification delivery"
+      },
+      {
         "command": "remoteNotifier.showNotification",
         "title": "Remote Notifier: Show notification (internal command)"
       },

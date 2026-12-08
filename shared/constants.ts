@@ -16,3 +16,4 @@ export const COMMAND_TEST_SYSTEM = 'remoteNotifier.testSystemNotification';
 export const ENV_PORT = 'REMOTE_NOTIFIER_PORT';
 export const ENV_TOKEN = 'REMOTE_NOTIFIER_TOKEN';
 export const ENV_URL = 'REMOTE_NOTIFIER_URL';
+export const ENV_ROUTE_ID = 'REMOTE_NOTIFIER_ROUTE_ID';

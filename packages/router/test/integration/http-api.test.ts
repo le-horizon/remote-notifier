@@ -22,7 +22,10 @@ describe('HTTP API Integration', () => {
       showTimestamp: false,
     } as unknown as Configuration;
     const handler = new NotificationHandler(mockPresenter, config);
-    server = new NotificationServer(handler, config);
+    server = new NotificationServer(handler, config, () => ({
+      presenterConnected: false,
+      pending: 2,
+    }));
     await server.start(token);
     port = server.port;
   });
@@ -46,6 +49,37 @@ describe('HTTP API Integration', () => {
   });
 
   describe('POST /notify', () => {
+    it('exposes queue status only to authenticated clients', async () => {
+      expect((await sendRaw(port, 'GET', '/delivery', {})).status).toBe(401);
+      const result = await sendRaw(port, 'GET', '/delivery', { Authorization: `Bearer ${token}` });
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toEqual({ ok: true, presenterConnected: false, pending: 2 });
+    });
+
+    it('returns the durable presenter id and distinguishes queue acceptance', async () => {
+      const reliable = mockPresenter as NotificationPresenter & { deliveryState?: string };
+      reliable.deliveryState = 'queued';
+      vi.mocked(mockPresenter.present).mockResolvedValueOnce('notif_0123456789abcdef');
+      try {
+        const { body } = await sendNotification(port, token, {
+          message: 'saved',
+          idempotency_key: 'notif_0123456789abcdef',
+        });
+        expect(body).toEqual({ ok: true, id: 'notif_0123456789abcdef', delivery: 'queued' });
+      } finally {
+        delete reliable.deliveryState;
+      }
+    });
+
+    it('rejects malformed retry keys before invoking the presenter', async () => {
+      vi.mocked(mockPresenter.present).mockClear();
+      const { status } = await sendNotification(port, token, {
+        message: 'bad key',
+        idempotency_key: '../escape',
+      });
+      expect(status).toBe(400);
+      expect(mockPresenter.present).not.toHaveBeenCalled();
+    });
     it('returns 200 for valid request', async () => {
       const { status, body } = await sendNotification(port, token, {
         message: 'Hello',

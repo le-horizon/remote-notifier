@@ -5,7 +5,14 @@ import {
   COMMAND_TEST_VSCODE,
   COMMAND_TEST_SYSTEM,
   VscodePresenter,
+  deliveryRouteId,
+  deliveryWorkspaceIdentity,
+  COMMAND_DELIVERY_HANDSHAKE,
+  COMMAND_DELIVER_NOTIFICATION,
+  DeliveryHandshakeRequest,
+  DeliveryRequest,
 } from 'remote-notifier-shared';
+import { DeliveryReceiver } from './delivery/DeliveryReceiver';
 import { FocusAwarePresenter } from './presenter/FocusAwarePresenter';
 import { SystemPresenter } from './presenter/SystemPresenter';
 import { RateLimitedPresenter } from './presenter/RateLimitedPresenter';
@@ -24,6 +31,16 @@ export function activate(context: vscode.ExtensionContext): void {
     const systemPresenter = new SystemPresenter(log);
     const focusAware = new FocusAwarePresenter(vscodePresenter, systemPresenter, log);
     const presenter = new RateLimitedPresenter(focusAware);
+    const routeId = deliveryRouteId(
+      vscode.env.machineId,
+      deliveryWorkspaceIdentity(
+        vscode.workspace.workspaceFile?.path,
+        (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.path),
+      ),
+    );
+    const receiver = new DeliveryReceiver(routeId, context.workspaceState, (payload) =>
+      presenter.tryPresent(payload),
+    );
     const autoInstaller = new RouterAutoInstaller(context, log);
 
     const testPayload: NotificationPayload = {
@@ -35,6 +52,25 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(
       log,
       { dispose: () => presenter.dispose() },
+      vscode.commands.registerCommand(
+        COMMAND_DELIVERY_HANDSHAKE,
+        (request: DeliveryHandshakeRequest) => receiver.handshake(request),
+      ),
+      vscode.commands.registerCommand(COMMAND_DELIVER_NOTIFICATION, (request: DeliveryRequest) =>
+        receiver.deliver(request),
+      ),
+      vscode.commands.registerCommand('remoteNotifier.pauseDelivery', async () => {
+        await receiver.setPaused(true);
+        vscode.window.showInformationMessage(
+          'Remote Notifier: Delivery paused. New notifications remain queued on the execution host.',
+        );
+      }),
+      vscode.commands.registerCommand('remoteNotifier.resumeDelivery', async () => {
+        await receiver.setPaused(false);
+        vscode.window.showInformationMessage(
+          'Remote Notifier: Delivery resumed. Pending notifications will arrive gradually.',
+        );
+      }),
       vscode.commands.registerCommand(COMMAND_SHOW_NOTIFICATION, (payload: NotificationPayload) => {
         log.appendLine(`[Main] Received notification command: ${JSON.stringify(payload)}`);
         return presenter.present(payload);
