@@ -254,6 +254,49 @@ If you have any issues you should:
    sources and see if there are any errors there that may narrow it down
    - Each extension will have its own log source, so be sure to check both
 
+#### macOS accepts a notification but shows no banner
+
+A successful presenter command or delivery receipt does not prove that macOS
+displayed a banner. Check both the app's permission and the system's presentation
+policy:
+
+1. In **System Settings > Notifications**, enable notifications and a banner or
+   alert style for the sending app. Remote Notifier uses the bundled
+   **terminal-notifier** identity; Work's native notifications use the
+   **ChatGPT/Work app** entry instead.
+2. Check Focus settings and the separate **when mirroring or sharing the display**
+   setting. On macOS Tahoe, select **Allow Notifications** there if you want
+   banners during display sharing or capture, or stop sharing before testing.
+   This choice applies to notifications from all apps during sharing. Enabling
+   an app's notification permission alone does not override this setting.
+3. Send a fresh test with another app in the foreground. A notification can be
+   accepted into Notification Center while its banner is suppressed. In the
+   observed screen-sharing case, macOS logged `display shared` as the suppression
+   reason even though the app's notification permission was enabled.
+
+Setting names can vary by macOS version. These operating-system policies also
+apply to native app notifications outside this extension.
+
+#### Native Work remote notifications
+
+The Work desktop app can send its own notifications for an SSH-hosted chat.
+Those notifications use the app's native notification path, independently of
+Remote Notifier, its Router outbox, and the optional Codex hook example. A native
+Work banner therefore does not require a VS Code Router or Homebrew notifier.
+The optional hook's remote path still requires a reachable Router; native app
+delivery does not demonstrate that the hook or Router delivered anything.
+
+To check native Work delivery and its click destination:
+
+1. Open a fresh test chat on the intended SSH host in Work.
+2. Ask for a short delayed reply, then switch to another app before it finishes.
+3. After its completion banner appears, click it and confirm that Work opens
+   that exact chat on the intended remote host.
+
+This was manually verified with a Linux SSH host and the macOS Work app after
+allowing notifications during display sharing. Work's own notification/focus
+settings still apply; this check does not exercise the Router's reconnect queue.
+
 ### Clicking macOS notifications
 
 Clicking a system notification brings its originating VS Code window to the foreground,

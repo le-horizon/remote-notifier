@@ -22,6 +22,14 @@ action. The worker is needed because terminal-notifier 1.7.2's
 [`-open` handler only runs for body clicks](https://github.com/julienXX/terminal-notifier/blob/1.7.2/Terminal%20Notifier/AppDelegate.m#L417-L456).
 It does not require a Homebrew notifier or a sender override.
 
+These are hook-generated notifications. Work's built-in notifications for local
+or remote chats use the app's own native notification path and do not require
+this hook or a VS Code Router. The hook's remote path below still requires a
+reachable Router. When a chat moves between clients, the hook's saved originator
+can still refer to VS Code; see the explicit destination override below.
+See the main README for [macOS banner suppression and a native Work remote
+notification test](../../README.md#macos-accepts-a-notification-but-shows-no-banner).
+
 The hook prefixes native title/message arguments with the helper's transport
 escape. terminal-notifier 1.7.2 reads these through `NSUserDefaults`, which can
 misread names beginning with `[` (for example, `[Codex] My chat`) as property-list
